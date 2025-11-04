@@ -29,3 +29,6 @@ yarn-error.log*
 *.node
 dist/
 build/
+
+# LFS tracked files
+frontend/node_modules/@next/swc-win32-x64-msvc/*.node
