@@ -1,0 +1,176 @@
+version: '3.8'
+
+services:
+  # MySQL Database
+  mysql:
+    image: mysql:8.4
+    container_name: literasi_politik_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: literasi_politik
+      MYSQL_USER: literasi_user
+      MYSQL_PASSWORD: literasi_pass
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/init:/docker-entrypoint-initdb.d
+    networks:
+      - literasi_network
+
+  # Redis Cache
+  redis:
+    image: redis:7.2-alpine
+    container_name: literasi_politik_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - literasi_network
+
+  # Backend (Laravel)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: literasi_politik_backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=production
+      - APP_DEBUG=false
+      - DB_HOST=mysql
+      - DB_DATABASE=literasi_politik
+      - DB_USERNAME=literasi_user
+      - DB_PASSWORD=literasi_pass
+      - REDIS_HOST=redis
+      - ML_API_URL=http://ml-api:5000
+    volumes:
+      - ./backend:/var/www/html
+      - backend_storage:/var/www/html/storage
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - literasi_network
+
+  # ML API (Flask)
+  ml-api:
+    build:
+      context: ./ml-api
+      dockerfile: Dockerfile
+    container_name: literasi_politik_ml_api
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      - FLASK_ENV=production
+      - FLASK_DEBUG=0
+    volumes:
+      - ./ml-api:/app
+      - ml_models:/app/models
+    networks:
+      - literasi_network
+
+  # Frontend (Next.js)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_API_URL=http://localhost:8000/api
+        - NEXT_PUBLIC_ML_API_URL=http://localhost:5000
+    container_name: literasi_politik_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+    depends_on:
+      - backend
+      - ml-api
+    networks:
+      - literasi_network
+
+  # Laravel Queue Worker
+  queue-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: literasi_politik_queue
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DB_HOST=mysql
+      - DB_DATABASE=literasi_politik
+      - DB_USERNAME=literasi_user
+      - DB_PASSWORD=literasi_pass
+      - REDIS_HOST=redis
+    volumes:
+      - ./backend:/var/www/html
+    command: php artisan queue:work --verbose --tries=3 --timeout=120
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - literasi_network
+
+  # Laravel Scheduler
+  scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: literasi_politik_scheduler
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DB_HOST=mysql
+      - DB_DATABASE=literasi_politik
+      - DB_USERNAME=literasi_user
+      - DB_PASSWORD=literasi_pass
+      - REDIS_HOST=redis
+    volumes:
+      - ./backend:/var/www/html
+    command: sh -c "while true; do php artisan schedule:run; sleep 60; done"
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - literasi_network
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: literasi_politik_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./ssl:/etc/nginx/ssl
+    depends_on:
+      - frontend
+      - backend
+      - ml-api
+    networks:
+      - literasi_network
+
+volumes:
+  mysql_data:
+    driver: local
+  redis_data:
+    driver: local
+  backend_storage:
+    driver: local
+  ml_models:
+    driver: local
+
+networks:
+  literasi_network:
+    driver: bridge
